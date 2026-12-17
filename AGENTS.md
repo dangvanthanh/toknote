@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rust CLI/TUI reading local Claude Code, Codex, Command Code and OpenCode usage. Read [docs/architecture.md](docs/architecture.md) before changing code, and the matching [docs/models/](docs/models/) file before touching a source or pricing.
+Rust CLI/TUI reading local Claude Code, Codex, Command Code and OpenCode usage, plus Antigravity limits via `agy` in live mode. Read [docs/architecture.md](docs/architecture.md) before changing code, and the matching [docs/models/](docs/models/) file before touching a source or pricing.
 
 ## Rules
 
@@ -58,4 +58,4 @@ Focused manual checks:
   - `README.md`: usage, keys, limits per tool, privacy, known limitations.
   - `docs/guide.md`: toolchain, build, run, install, environment variables.
   - `docs/architecture.md`: modules, data flow, data model, pricing logic, limits, live mode and cache, TUI, errors.
-  - `docs/models/{claude,openai,commandcode,opencode}.md`: formats, mapping, quirks, endpoints, prices (`openai.md` covers Codex).
+  - `docs/models/{claude,openai,commandcode,opencode,antigravity}.md`: formats, mapping, quirks, endpoints, prices (`openai.md` covers Codex).

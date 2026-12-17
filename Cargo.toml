@@ -1,6 +1,6 @@
 [package]
 name = "toknote"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99.0"
 description = "Privacy-first token usage, estimated cost and limits from local coding-agent logs"

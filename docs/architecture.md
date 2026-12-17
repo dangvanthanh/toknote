@@ -62,7 +62,7 @@ Dependencies: `clap` (arguments), `serde` / `serde_json` (JSONL, output, cache),
 ## Data model
 
 ```rust
-enum Tool { Claude, Openai, Commandcode, Opencode } // Openai = Codex
+enum Tool { Claude, Openai, Commandcode, Opencode, Antigravity } // Openai = Codex; Antigravity: live limits only
 struct Event {
     tool: Tool, ts: i64, model: String,
     input: u64, output: u64, cache_read: u64,
@@ -71,8 +71,9 @@ struct Event {
 }
 enum Window { FiveHour, Week } // JSON: "5h", "7d"
 enum Origin { Log, Est, Live }
+enum Pool { Gemini, ThirdParty } // JSON: "gemini", "3p"; Antigravity only
 struct Limit {
-    tool: Tool, window: Window, origin: Origin,
+    tool: Tool, window: Window, pool: Option<Pool>, origin: Origin,
     used_pct: Option<f32>, resets_at: Option<i64>,
     block_tokens: Option<u64>, fetched_at: Option<i64>,
 }
@@ -82,7 +83,7 @@ Times are UTC epoch microseconds. JSON emits RFC 3339, with 0/3/6 fractional dig
 
 `input` excludes cached tokens, so the five counters sum to the total with no overlap.
 
-`Scan.found: [bool; 4]` marks existing tool log directories (or OpenCode database). `Scan::visible(tool)` also considers tools with limits.
+`Scan.found: [bool; 5]` marks existing tool log directories (or OpenCode database; never Antigravity). `Scan::visible(tool)` and `Scan::any_found` also consider limits. `pool` is omitted from JSON and the cache when `None`.
 
 Displayed numbers round the shortest round-trip decimal half up (`model::fixed`: `2.15M` → `2.2M`, `82.5%` → `83%`). JSON floats are the shortest round-trip decimal, always with a fraction (`1.0`).
 
@@ -110,6 +111,7 @@ Which tool gets which origin (`log`, `est`, `live`) is in the [README](../README
 - Each request is one `ureq` GET with a 5s global timeout. Credentials are sent only to fixed HTTPS endpoints (`https_only`); redirects are never followed (`max_redirects(0)`; a redirect is reported as `HTTP 3xx`), environment proxies are ignored, and CR/LF header values are rejected. Error bodies are never read; success bodies are capped at 1 MiB.
 - On macOS the Keychain is read by running `security` with a 5s timeout; its output is never printed.
 - OpenCode has no limits and is never fetched.
+- Antigravity runs a local program instead of a request: `agy --log-file /dev/null usage --json` with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, stdin/stderr null, stdout capped at 1 MiB, killed after 15s (the Keychain read uses the same runner). Its output and error text are never printed. Missing `agy` is skipped like a missing login ([details](models/antigravity.md)).
 - Each tool is fetched independently. A failure only affects that tool. A tool with no local login (no credentials found) is skipped silently and not cached.
 - Cache: `$XDG_CACHE_HOME/toknote/live.json` (default `~/.cache`), dir 0700, file 0600, per tool `{fetched_at, limits}`.
   - Under 60s old: reused, no request.
@@ -123,8 +125,8 @@ Which tool gets which origin (`log`, `est`, `live`) is in the [README](../README
 - Built with `ratatui` on the `crossterm` backend. Each frame is a list of styled lines rendered as one `Paragraph`; ratatui diffs frames, so redraws don't flicker, and clips lines to the terminal width and height.
 - Colors come from one soft pastel truecolor palette in `tui/ui.rs`: blue `#89b4fa`, green `#a6e3a1`, yellow `#f9e2af`, red `#f38ba8`. Blue (bold) marks the selection, the active period tab and the period total; yellow is used for notes; usage bars use green / yellow / red.
 - Header: a two-row "TN" logo (T blue, N yellow). Row one has the version (`features::VERSION`) and the period tabs, right-aligned; row two has the key hints (`KEYS`).
-- `l` asks `Fetch limits from Anthropic, OpenAI and Command Code? y/n` once per session. The prompt appears at the bottom; any other key cancels it, and `Ctrl-C` quits.
-- Status line: live limits show the oldest live age once, `limits: live · 2m ago · l off`. Mixed sources list only local fallbacks: `limits: live · 2m ago · local: Claude · l off`. OpenCode is excluded because it has no limits. Offline: `limits: local logs · press l for live` (no hint in offline-only builds).
+- `l` asks `Fetch limits from Anthropic, OpenAI, Command Code and Google? y/n` once per session. The prompt appears at the bottom; any other key cancels it, and `Ctrl-C` quits.
+- Status line: live limits show the oldest live age once, `limits: live · 2m ago · l off`. Mixed sources list only local fallbacks: `limits: live · 2m ago · local: Claude · l off`. OpenCode is excluded because it has no limits; Antigravity is visible only with live limits. Antigravity rows show no cost or token columns and prefix each window with its pool (`Gemini 5h`, `Claude+GPT 7d`). Offline: `limits: local logs · press l for live` (no hint in offline-only builds).
 - Redraws on each key, on resize (crossterm resize events), and every 30s so relative reset times stay current. Logs are rescanned only on `r`. Model names and notes have control characters replaced before display.
 - Raw mode, the alternate screen and the cursor are restored by a drop guard on normal exit and errors, by a panic hook, and on `SIGINT`, `SIGTERM` and `SIGHUP` by an async-signal-safe handler that restores the saved termios and exits with `128 + signal`.
 

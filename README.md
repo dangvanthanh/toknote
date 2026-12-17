@@ -6,11 +6,12 @@ Privacy-first terminal tool that reads local logs and shows tokens, estimated co
 - [Codex](https://openai.com/codex)
 - [Command Code](https://commandcode.ai/)
 - [OpenCode](https://opencode.ai/)
+- [Google Antigravity](https://antigravity.google/) (limits only, with `--live`)
 
-Only tools with local data are shown.
+Only tools with local data (or live limits) are shown.
 
 ```
- ▀█▀ █▄ █  v0.1.0                              Today  [Week]  Month
+ ▀█▀ █▄ █  v0.1.1                              Today  [Week]  Month
   █  █ ▀█  ↑↓ select · ⏎ models · d/w/m period · r refresh · q quit
 
   $48.20 est · 9.4M tokens · Oct 1–5
@@ -64,19 +65,20 @@ OpenAI $17.10 3.2M   5h 82% used ↻16:05 · 7d 53% used ↻Mon 08:00
 
 ## Limits
 
-| Tool         | Offline (default)                      | Label  |
-| ------------ | -------------------------------------- | ------ |
-| OpenAI       | Codex logs: percent used + reset time  | `log`  |
-| Claude       | 5h window reset time, no percent       | `est`  |
-| Command Code | 5h + 7d window reset times, no percent | `est`  |
-| OpenCode     | none (no usage limits)                 |        |
-| First three  | account usage via `--live`             | `live` |
+| Tool             | Offline (default)                      | Label  |
+| ---------------- | -------------------------------------- | ------ |
+| OpenAI           | Codex logs: percent used + reset time  | `log`  |
+| Claude           | 5h window reset time, no percent       | `est`  |
+| Command Code     | 5h + 7d window reset times, no percent | `est`  |
+| OpenCode         | none (no usage limits)                 |        |
+| Antigravity      | none (no local data)                   |        |
+| All but OpenCode | account usage via `--live`             | `live` |
 
-`--live` uses your existing Claude Code / Codex / Command Code logins and skips tools you aren't logged in to. On failure it falls back to offline data. Results are cached for 60s (and reused up to 15 min on errors) to avoid HTTP 429.
+`--live` uses your existing Claude Code / Codex / Command Code logins and skips tools you aren't logged in to. For Antigravity it runs `agy usage --json` (the Antigravity CLI must be installed and signed in) and shows the Gemini and Claude+GPT pools separately. On failure it falls back to offline data. Results are cached for 60s (and reused up to 15 min on errors) to avoid HTTP 429.
 
 ## Privacy
 
-- No network unless you pass `--live` (or confirm `l` in the TUI). A `--no-default-features` build contains no network code at all.
+- No network unless you pass `--live` (or confirm `l` in the TUI). A `--no-default-features` build contains no network code at all. `--live` also runs the local `agy` CLI, which contacts Google itself.
 - Reads usage fields only, never message content. OpenCode's database is opened read-only.
 - No telemetry. Prices are compiled into the binary.
 - The only file toknote writes is `~/.cache/toknote/live.json` (mode 0600, limits only), and only with `--live`.
@@ -90,13 +92,14 @@ OpenAI $17.10 3.2M   5h 82% used ↻16:05 · 7d 53% used ↻Mon 08:00
 - Cost is an API-equivalent estimate (`est.`); subscription users don't pay it. Models without a published price show `?`. Command Code and OpenCode costs are the tools' own recorded estimates; OpenCode free and subscription models record `$0.00`.
 - Command Code support was built from the CLI's bundled code and isn't yet verified against real session files ([details](docs/models/commandcode.md)).
 - OpenCode: no usage limits (OpenCode Go caps have no public endpoint), and only `opencode.db` is read, not the legacy JSON store ([details](docs/models/opencode.md)).
+- Antigravity: limits only, no tokens or cost (its conversation files have no readable usage). Needs the `agy` CLI signed in; IDE-only logins and accounts where Antigravity isn't offered show no limits ([details](docs/models/antigravity.md)).
 - The TUI clips long lines instead of wrapping: the key hints below about 68 columns, the empty-state message below about 85.
 
 ## Docs
 
 - [Guide](docs/guide.md): build, run, install, environment
 - [Architecture](docs/architecture.md): internals
-- Data formats: [Claude Code](docs/models/claude.md), [OpenAI (Codex)](docs/models/openai.md), [Command Code](docs/models/commandcode.md), [OpenCode](docs/models/opencode.md)
+- Data formats: [Claude Code](docs/models/claude.md), [OpenAI (Codex)](docs/models/openai.md), [Command Code](docs/models/commandcode.md), [OpenCode](docs/models/opencode.md), [Antigravity](docs/models/antigravity.md)
 - [AGENTS.md](AGENTS.md): contributor rules and verification
 
 ## License

@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::ctx::Ctx;
 use crate::features::VERSION;
 use crate::json::{self, LimitJson};
-use crate::model::{Limit, LiveResult, Origin, Tool, Window};
+use crate::model::{Limit, LiveResult, Origin, Pool, Tool, Window};
 use crate::sources::files;
 use crate::time;
 
@@ -103,11 +103,45 @@ struct CommandUsage {
     window_limits: Option<CommandLimits>,
 }
 
+/// `agy usage --json`, usage fields only.
+#[derive(Deserialize)]
+struct AgyUsage {
+    status: Option<String>,
+    command: Option<AgyCommand>,
+}
+
+#[derive(Deserialize)]
+struct AgyCommand {
+    data: Option<AgyData>,
+}
+
+#[derive(Deserialize)]
+struct AgyData {
+    #[serde(default)]
+    groups: Vec<AgyGroup>,
+}
+
+#[derive(Deserialize)]
+struct AgyGroup {
+    #[serde(default)]
+    buckets: Vec<AgyBucket>,
+}
+
+#[derive(Deserialize)]
+struct AgyBucket {
+    id: Option<String>,
+    window: Option<String>,
+    remaining_fraction: Option<f64>,
+    reset_time: Option<String>,
+    disabled: Option<bool>,
+}
+
 #[derive(Deserialize)]
 struct WireLimit {
     tool: String,
     window: String,
     origin: String,
+    pool: Option<String>,
     used_pct: Option<f32>,
     resets_at: Option<String>,
     block_tokens: Option<u64>,
@@ -126,6 +160,7 @@ struct WireCache {
     openai: Option<WireCached>,
     commandcode: Option<WireCached>,
     opencode: Option<WireCached>,
+    antigravity: Option<WireCached>,
 }
 
 #[derive(Serialize)]
@@ -144,6 +179,8 @@ struct CacheJson {
     commandcode: Option<CachedJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
     opencode: Option<CachedJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antigravity: Option<CachedJson>,
 }
 
 #[derive(Clone)]
@@ -230,38 +267,61 @@ fn nonempty(limits: Vec<Limit>) -> Reply {
     if limits.is_empty() { fail("no limits in response") } else { Reply { limits, err: None } }
 }
 
-/// Keychain item on macOS, with a 5s timeout. Its output holds credentials and is never printed.
-#[cfg(target_os = "macos")]
-fn keychain() -> Option<Vec<u8>> {
+enum Run {
+    /// The program isn't installed.
+    Missing,
+    /// Spawn error, non-zero exit or timeout.
+    Failed,
+    Out(Vec<u8>),
+}
+
+/// Runs a local program with a deadline; stdout is capped at 1 MiB, stderr discarded. Its output
+/// is never printed.
+fn run(program: &str, args: &[&str], envs: &[(&str, &str)], timeout: Duration) -> Run {
     use std::io::Read as _;
     use std::process::{Command, Stdio};
     use std::time::Instant;
-    let mut child = Command::new("security")
-        .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let spawned = Command::new(program).args(args).envs(envs.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Run::Missing,
+        Err(_) => return Run::Failed,
+    };
+    let Some(stdout) = child.stdout.take() else { return Run::Failed };
+    // A channel, not `join`: a grandchild that inherited stdout can't hold us past the deadline.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut data = Vec::new();
-        stdout.take(MAX).read_to_end(&mut data).map(|_| data)
+        let _ = tx.send(stdout.take(MAX).read_to_end(&mut data).map(|_| data));
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait().ok()? {
-            Some(status) if status.success() => break,
-            Some(_) => return None,
-            None if Instant::now() >= deadline => {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Run::Failed;
             }
-            None => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(_)) => return Run::Failed,
         }
     }
-    reader.join().ok()?.ok()
+    // Exited in time: allow at least 1s to drain the pipe.
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1))) {
+        Ok(Ok(data)) => Run::Out(data),
+        _ => Run::Failed,
+    }
+}
+
+/// Keychain item on macOS, with a 5s timeout. Its output holds credentials and is never printed.
+#[cfg(target_os = "macos")]
+fn keychain() -> Option<Vec<u8>> {
+    let args = ["find-generic-password", "-s", "Claude Code-credentials", "-w"];
+    match run("security", &args, &[], Duration::from_secs(5)) {
+        Run::Out(data) => Some(data),
+        _ => None,
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -360,16 +420,63 @@ fn commandcode(ctx: &Ctx) -> Reply {
     nonempty(limits)
 }
 
+/// `agy usage --json` from the signed-in Antigravity CLI: no credentials are read here, agy
+/// refreshes its own login. Auto-update and the log file are turned off for this run.
+fn antigravity() -> Reply {
+    const FAILED: &str = "agy usage failed; run agy to sign in";
+    let args = ["--log-file", "/dev/null", "usage", "--json"];
+    let data = match run("agy", &args, &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")], Duration::from_secs(15)) {
+        Run::Missing => return Reply::default(),
+        Run::Failed => return fail(FAILED),
+        Run::Out(data) => data,
+    };
+    let Ok(usage) = files::parse::<AgyUsage>(&data) else { return fail(FAILED) };
+    if usage.status.as_deref() != Some("SUCCESS") {
+        return fail(FAILED);
+    }
+    let Some(data) = usage.command.and_then(|c| c.data) else { return fail("no limits in response") };
+    let mut limits = Vec::new();
+    for b in data.groups.into_iter().flat_map(|g| g.buckets) {
+        if b.disabled == Some(true) {
+            continue;
+        }
+        let Some(remaining) = b.remaining_fraction.filter(|r| r.is_finite()) else { continue };
+        let pool = match b.id.as_deref() {
+            Some(id) if id.starts_with("gemini-") => Pool::Gemini,
+            Some(id) if id.starts_with("3p-") => Pool::ThirdParty,
+            _ => continue,
+        };
+        let window = match b.window.as_deref() {
+            Some("5h") => Window::FiveHour,
+            Some("weekly") => Window::Week,
+            _ => continue,
+        };
+        let reset = match b.reset_time {
+            Some(s) => match time::parse(&s) {
+                Some(t) => Some(t),
+                None => return fail("unexpected response shape"),
+            },
+            None => None,
+        };
+        let pct = ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32;
+        limits.push(Limit { pool: Some(pool), ..live_limit(Tool::Antigravity, window, pct, reset) });
+    }
+    limits.sort_by_key(|l| (l.pool, l.window == Window::Week));
+    nonempty(limits)
+}
+
 fn cache_path(ctx: &Ctx) -> std::path::PathBuf {
     ctx.cache_home.join("toknote")
 }
 
 /// Per-tool cache entries; any malformed entry invalidates the whole cache.
-fn cache_read(ctx: &Ctx) -> [Option<Cached>; 4] {
+type Cache = [Option<Cached>; Tool::ALL.len()];
+
+fn cache_read(ctx: &Ctx) -> Cache {
     let parsed = files::read(&cache_path(ctx).join("live.json"), MAX).and_then(|d| files::parse::<WireCache>(&d).ok());
     let Some(parsed) = parsed else { return Default::default() };
-    let mut cache: [Option<Cached>; 4] = Default::default();
-    for (i, wc) in [parsed.claude, parsed.openai, parsed.commandcode, parsed.opencode].into_iter().enumerate() {
+    let mut cache: Cache = Default::default();
+    for (i, wc) in [parsed.claude, parsed.openai, parsed.commandcode, parsed.opencode, parsed.antigravity].into_iter().enumerate() {
         let Some(wc) = wc else { continue };
         let Some(entry) = cached(wc) else { return Default::default() };
         cache[i] = Some(entry);
@@ -390,9 +497,14 @@ fn cached(wc: WireCached) -> Option<Cached> {
             Some(s) => time::parse(&s).map(Some),
             None => Some(None),
         };
+        let pool = match l.pool {
+            Some(p) => Some(Pool::from_id(&p)?),
+            None => None,
+        };
         limits.push(Limit {
             tool: Tool::from_id(&l.tool)?,
             window,
+            pool,
             origin: Origin::from_id(&l.origin)?,
             used_pct: l.used_pct,
             resets_at: parse_opt(l.resets_at)?,
@@ -405,14 +517,14 @@ fn cached(wc: WireCached) -> Option<Cached> {
 
 /// Limits only. Directory 0700, file 0600, written through an exclusive per-process temporary file
 /// and an atomic rename.
-fn cache_write(ctx: &Ctx, cache: &[Option<Cached>; 4]) -> std::io::Result<()> {
+fn cache_write(ctx: &Ctx, cache: &Cache) -> std::io::Result<()> {
     let dir = cache_path(ctx);
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     File::open(&dir)?.set_permissions(fs::Permissions::from_mode(0o700))?;
     let entry = |i: usize| {
         cache[i].as_ref().map(|c| CachedJson { fetched_at: json::timestamp(Some(c.fetched_at)), limits: c.limits.iter().map(LimitJson::from).collect() })
     };
-    let doc = CacheJson { claude: entry(0), openai: entry(1), commandcode: entry(2), opencode: entry(3) };
+    let doc = CacheJson { claude: entry(0), openai: entry(1), commandcode: entry(2), opencode: entry(3), antigravity: entry(4) };
     let bytes = serde_json::to_vec(&doc).map_err(std::io::Error::other)?;
     // Exclusive creation never follows a pre-existing symlink and avoids concurrent clobbers.
     let temp = dir.join(format!("live.{}.{}.tmp", std::process::id(), time::now()));
@@ -433,7 +545,7 @@ pub fn fetch(ctx: &Ctx, now: i64) -> LiveResult {
     let mut cache = cache_read(ctx);
     let mut result = LiveResult::default();
     let mut dirty = false;
-    for tool in [Tool::Claude, Tool::Openai, Tool::Commandcode] {
+    for tool in [Tool::Claude, Tool::Openai, Tool::Commandcode, Tool::Antigravity] {
         let i = tool.index();
         let cached = cache[i].clone().filter(|v| now - v.fetched_at < 15 * 60 * time::SECOND);
         if let Some(v) = &cached
@@ -445,6 +557,7 @@ pub fn fetch(ctx: &Ctx, now: i64) -> LiveResult {
         let reply = match tool {
             Tool::Claude => claude(ctx, now),
             Tool::Openai => openai(ctx),
+            Tool::Antigravity => antigravity(),
             _ => commandcode(ctx),
         };
         if let Some(err) = reply.err {

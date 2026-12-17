@@ -6,10 +6,11 @@ pub enum Tool {
     Openai,
     Commandcode,
     Opencode,
+    Antigravity,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 4] = [Tool::Claude, Tool::Openai, Tool::Commandcode, Tool::Opencode];
+    pub const ALL: [Tool; 5] = [Tool::Claude, Tool::Openai, Tool::Commandcode, Tool::Opencode, Tool::Antigravity];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -17,6 +18,7 @@ impl Tool {
             Tool::Openai => "OpenAI",
             Tool::Commandcode => "Command Code",
             Tool::Opencode => "OpenCode",
+            Tool::Antigravity => "Antigravity",
         }
     }
 
@@ -27,7 +29,13 @@ impl Tool {
             Tool::Openai => "openai",
             Tool::Commandcode => "commandcode",
             Tool::Opencode => "opencode",
+            Tool::Antigravity => "antigravity",
         }
+    }
+
+    /// Whether local token data exists; Antigravity has limits only.
+    pub fn tokens(self) -> bool {
+        self != Tool::Antigravity
     }
 
     #[cfg(feature = "live")]
@@ -63,6 +71,36 @@ impl Window {
             Window::FiveHour => 18_000 * 1_000_000,
             Window::Week => 604_800 * 1_000_000,
         }
+    }
+}
+
+/// A quota pool within one tool (Antigravity: Gemini vs. Claude and GPT models). Only live
+/// limits have one, so offline-only builds never construct it.
+#[cfg_attr(not(feature = "live"), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Pool {
+    Gemini,
+    ThirdParty,
+}
+
+impl Pool {
+    pub fn id(self) -> &'static str {
+        match self {
+            Pool::Gemini => "gemini",
+            Pool::ThirdParty => "3p",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pool::Gemini => "Gemini",
+            Pool::ThirdParty => "Claude+GPT",
+        }
+    }
+
+    #[cfg(feature = "live")]
+    pub fn from_id(s: &str) -> Option<Pool> {
+        [Pool::Gemini, Pool::ThirdParty].into_iter().find(|p| p.id() == s)
     }
 }
 
@@ -115,6 +153,7 @@ impl Event {
 pub struct Limit {
     pub tool: Tool,
     pub window: Window,
+    pub pool: Option<Pool>,
     pub used_pct: Option<f32>,
     pub resets_at: Option<i64>,
     pub origin: Origin,
@@ -124,7 +163,7 @@ pub struct Limit {
 
 impl Limit {
     pub fn new(tool: Tool, window: Window, origin: Origin) -> Limit {
-        Limit { tool, window, used_pct: None, resets_at: None, origin, block_tokens: None, fetched_at: None }
+        Limit { tool, window, pool: None, used_pct: None, resets_at: None, origin, block_tokens: None, fetched_at: None }
     }
 
     pub fn expire(mut self, now: i64) -> Limit {
@@ -147,7 +186,7 @@ pub struct Scan {
     pub events: Vec<Event>,
     pub limits: Vec<Limit>,
     pub skipped: Vec<Skipped>,
-    pub found: [bool; 4],
+    pub found: [bool; 5],
 }
 
 impl Scan {
@@ -159,8 +198,9 @@ impl Scan {
         self.found[t.index()] || self.limits.iter().any(|l| l.tool == t)
     }
 
+    /// Any tool data at all: a log directory, or limits (e.g. Antigravity from `--live`).
     pub fn any_found(&self) -> bool {
-        self.found.contains(&true)
+        self.found.contains(&true) || !self.limits.is_empty()
     }
 }
 

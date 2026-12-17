@@ -107,7 +107,10 @@ fn status(app: &App) -> String {
 }
 
 fn limit_line(w: &mut Screen, l: &Limit, now: i64) {
-    w.put(format!("     {}  ", l.window.label()), NORMAL);
+    match l.pool {
+        Some(p) => w.put(format!("     {:<10} {}  ", p.label(), l.window.label()), NORMAL),
+        None => w.put(format!("     {}  ", l.window.label()), NORMAL),
+    }
     if let Some(pct) = l.used_pct {
         // Usage zones: safe (0–49%), warning (50–79%), critical (80%+).
         let color = if pct >= 80.0 {
@@ -178,9 +181,11 @@ pub fn draw(app: &App, cols: usize) -> Vec<Line<'static>> {
             let total = s.totals(Some(t));
             w.put(format!(" {} ", if sel { "›" } else { " " }), ACCENT);
             w.padded(t.name(), 13, false, if sel { ACCENT } else { BOLD });
-            w.padded(&output::cost_text(total), 9, true, NORMAL);
-            w.put(" ", NORMAL);
-            w.padded(&model::fmt_tokens(total.tokens), 7, true, NORMAL);
+            if t.tokens() {
+                w.padded(&output::cost_text(total), 9, true, NORMAL);
+                w.put(" ", NORMAL);
+                w.padded(&model::fmt_tokens(total.tokens), 7, true, NORMAL);
+            }
             w.end();
             if sel && app.expanded {
                 for r in s.rows.iter().filter(|r| r.tool == t) {
@@ -210,7 +215,7 @@ pub fn draw(app: &App, cols: usize) -> Vec<Line<'static>> {
         w.end();
     }
     if app.confirm {
-        w.put("  Fetch limits from Anthropic, OpenAI and Command Code? y/n", BOLD);
+        w.put("  Fetch limits from Anthropic, OpenAI, Command Code and Google? y/n", BOLD);
         w.end();
     }
     w.lines

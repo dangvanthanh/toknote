@@ -122,11 +122,18 @@ pub fn text(s: &Summary, scan: &Scan, now: i64) -> String {
     let width = Tool::ALL.iter().filter(|&&t| scan.visible(t)).map(|t| t.name().len()).max().unwrap_or(0);
     for t in Tool::ALL.into_iter().filter(|&t| scan.visible(t)) {
         let totals = s.totals(Some(t));
-        let _ = write!(w, "{:width$} {} {}", t.name(), cost_text(totals), model::fmt_tokens(totals.tokens));
+        if t.tokens() {
+            let _ = write!(w, "{:width$} {} {}", t.name(), cost_text(totals), model::fmt_tokens(totals.tokens));
+        } else {
+            let _ = write!(w, "{:width$}", t.name());
+        }
         let mut count = 0;
         for l in scan.limits.iter().filter(|l| l.tool == t) {
             w.push_str(if count == 0 { "   " } else { " · " });
             count += 1;
+            if let Some(p) = l.pool {
+                let _ = write!(w, "{} ", p.label());
+            }
             w.push_str(l.window.label());
             if let Some(pct) = l.used_pct {
                 let _ = write!(w, " {}% used", model::fixed(pct, 0));

@@ -34,6 +34,8 @@ pub struct LimitJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
     pub origin: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool: Option<&'static str>,
     pub resets_at: Option<String>,
     pub tool: &'static str,
     pub used_pct: Num,
@@ -46,6 +48,7 @@ impl From<&Limit> for LimitJson {
             block_tokens: l.block_tokens,
             fetched_at: timestamp(l.fetched_at),
             origin: l.origin.id(),
+            pool: l.pool.map(|p| p.id()),
             resets_at: timestamp(l.resets_at),
             tool: l.tool.id(),
             used_pct: Num(l.used_pct.map(f64::from)),
